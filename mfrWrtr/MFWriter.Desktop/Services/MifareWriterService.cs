@@ -1,7 +1,6 @@
 namespace MFWriter.Desktop.Services;
 
 using PCSC;
-using PCSC.Iso7816;
 
 public sealed class MifareWriteResult
 {
@@ -126,6 +125,7 @@ public sealed class PcscMifareWriterService : IMifareWriterService
     private readonly byte[] _defaultKeyB = Convert.FromHexString("FFFFFFFFFFFF");
     private readonly ISCardContext _context;
     private readonly Dictionary<int, byte[]> _writeBuffer = new();
+    private SCardReader? _activeReader;
 
     public bool IsConnected { get; private set; }
     public string ActiveMode => IsConnected ? $"PC/SC - {ActiveReader}" : "PC/SC (disconnected)";
@@ -179,8 +179,38 @@ public sealed class PcscMifareWriterService : IMifareWriterService
 
     public void Disconnect()
     {
+        ReleaseCardReader();
         IsConnected = false;
         ActiveReader = string.Empty;
+    }
+
+    private SCardReader AcquireCardReader()
+    {
+        if (_activeReader is not null)
+        {
+            return _activeReader;
+        }
+
+        var reader = new SCardReader(_context);
+        SCardError rc = reader.Connect(ActiveReader, SCardShareMode.Shared, SCardProtocol.Any);
+        if (rc != SCardError.Success)
+        {
+            reader.Dispose();
+            throw new InvalidOperationException($"Reader connect failed: {rc}");
+        }
+
+        _activeReader = reader;
+        return _activeReader;
+    }
+
+    private void ReleaseCardReader()
+    {
+        if (_activeReader is not null)
+        {
+            _activeReader.Disconnect(SCardReaderDisposition.Leave);
+            _activeReader.Dispose();
+            _activeReader = null;
+        }
     }
 
     public int GetWritableBytes(int sector)
@@ -219,29 +249,38 @@ public sealed class PcscMifareWriterService : IMifareWriterService
 
         int[] blockNumbers = GetWritableBlockNumbers(sector);
 
-        for (int i = 0; i < blockNumbers.Length; i++)
+        try
         {
-            int block = blockNumbers[i];
+            AcquireCardReader();
 
-            if (!AuthenticateBlock(block, useKeyB: false, out string authError))
+            for (int i = 0; i < blockNumbers.Length; i++)
             {
-                if (!AuthenticateBlock(block, useKeyB: true, out authError))
+                int block = blockNumbers[i];
+
+                if (!AuthenticateBlock(block, useKeyB: false, out string authError))
                 {
-                    return new MifareWriteResult
+                    if (!AuthenticateBlock(block, useKeyB: true, out authError))
                     {
-                        Success = false,
-                        Message = $"Authentication failed for block {block}: {authError}"
-                    };
+                        return new MifareWriteResult
+                        {
+                            Success = false,
+                            Message = $"Authentication failed for block {block}: {authError}"
+                        };
+                    }
+                }
+
+                byte[] blockData = new byte[16];
+                Array.Copy(padded, i * 16, blockData, 0, 16);
+
+                if (!WriteBlock(block, blockData, out string writeError))
+                {
+                    return new MifareWriteResult { Success = false, Message = $"Write failed on block {block}: {writeError}" };
                 }
             }
-
-            byte[] blockData = new byte[16];
-            Array.Copy(padded, i * 16, blockData, 0, 16);
-
-            if (!WriteBlock(block, blockData, out string writeError))
-            {
-                return new MifareWriteResult { Success = false, Message = $"Write failed on block {block}: {writeError}" };
-            }
+        }
+        finally
+        {
+            ReleaseCardReader();
         }
 
         return new MifareWriteResult
@@ -261,24 +300,33 @@ public sealed class PcscMifareWriterService : IMifareWriterService
         int[] blockNumbers = GetWritableBlockNumbers(sector);
         byte[] sectorBytes = new byte[GetWritableBytes(sector)];
 
-        for (int i = 0; i < blockNumbers.Length; i++)
+        try
         {
-            int block = blockNumbers[i];
+            AcquireCardReader();
 
-            if (!AuthenticateBlock(block, useKeyB: false, out _))
+            for (int i = 0; i < blockNumbers.Length; i++)
             {
-                if (!AuthenticateBlock(block, useKeyB: true, out _))
+                int block = blockNumbers[i];
+
+                if (!AuthenticateBlock(block, useKeyB: false, out _))
+                {
+                    if (!AuthenticateBlock(block, useKeyB: true, out _))
+                    {
+                        return string.Empty;
+                    }
+                }
+
+                if (!ReadBlock(block, out byte[] blockData, out _))
                 {
                     return string.Empty;
                 }
-            }
 
-            if (!ReadBlock(block, out byte[] blockData, out _))
-            {
-                return string.Empty;
+                Array.Copy(blockData, 0, sectorBytes, i * 16, 16);
             }
-
-            Array.Copy(blockData, 0, sectorBytes, i * 16, 16);
+        }
+        finally
+        {
+            ReleaseCardReader();
         }
 
         int endIndex = Array.FindLastIndex(sectorBytes, b => b != 0);
@@ -358,27 +406,36 @@ public sealed class PcscMifareWriterService : IMifareWriterService
 
         try
         {
-            using var isoReader = new IsoReader(_context, ActiveReader, SCardShareMode.Shared, SCardProtocol.Any, releaseContextOnDispose: false);
+            SCardReader reader = AcquireCardReader();
 
-            var command = new CommandApdu(IsoCase.Case4Short, isoReader.ActiveProtocol)
-            {
-                CLA = apdu[0],
-                INS = apdu[1],
-                P1 = apdu[2],
-                P2 = apdu[3],
-                Data = apdu.Length > 5 ? apdu[5..] : Array.Empty<byte>(),
-                Le = apdu.Length == 5 ? apdu[4] : 0
-            };
+            byte[] receiveBuffer = new byte[258];
+            SCardError rc = reader.Transmit(apdu, ref receiveBuffer);
 
-            Response response = isoReader.Transmit(command);
-            bool success = response.SW1 == 0x90 && response.SW2 == 0x00;
-            if (!success)
+            if (rc != SCardError.Success)
             {
-                error = $"APDU failed with status {response.SW1:X2}{response.SW2:X2}.";
+                error = $"Transmit error: {rc}";
                 return false;
             }
 
-            responseData = response.GetData() ?? Array.Empty<byte>();
+            if (receiveBuffer.Length < 2)
+            {
+                error = "Invalid response from card.";
+                return false;
+            }
+
+            byte sw1 = receiveBuffer[receiveBuffer.Length - 2];
+            byte sw2 = receiveBuffer[receiveBuffer.Length - 1];
+
+            bool success = sw1 == 0x90 && sw2 == 0x00;
+            if (!success)
+            {
+                error = $"APDU failed with status {sw1:X2}{sw2:X2}.";
+                return false;
+            }
+
+            responseData = receiveBuffer.Length > 2
+                ? receiveBuffer[..^2]
+                : Array.Empty<byte>();
             return true;
         }
         catch (Exception ex)
