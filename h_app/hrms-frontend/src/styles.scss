@@ -1,0 +1,119 @@
+@use '@angular/material' as mat;
+@use 'styles/variables' as *;
+
+// Define custom theme
+$hrms-theme: mat.define-theme((
+  color: (
+    theme-type: light,
+    primary: mat.$blue-palette,
+    tertiary: mat.$orange-palette,
+  ),
+  typography: (
+    brand-family: $font-family,
+    plain-family: $font-family,
+  ),
+  density: (
+    scale: 0,
+  ),
+));
+
+html {
+  @include mat.all-component-themes($hrms-theme);
+  @include mat.typography-hierarchy($hrms-theme);
+}
+
+// Global reset / base
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  font-family: $font-family;
+  font-size: $font-size-md;
+  color: $gray-900;
+  background-color: $gray-100;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: $primary;
+  text-decoration: none;
+}
+
+// Utility classes
+.page-container {
+  padding: $spacing-lg;
+  max-width: 1400px;
+  margin: 0 auto;
+
+  @media (max-width: #{$breakpoint-mobile - 1}) {
+    padding: $spacing-md;
+  }
+}
+
+.card {
+  background: white;
+  border-radius: $radius-md;
+  box-shadow: $shadow-sm;
+  padding: $spacing-lg;
+}
+
+.flex-row {
+  display: flex;
+  align-items: center;
+  gap: $spacing-md;
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.gap-sm { gap: $spacing-sm; }
+.gap-md { gap: $spacing-md; }
+.gap-lg { gap: $spacing-lg; }
+
+.mt-sm { margin-top: $spacing-sm; }
+.mt-md { margin-top: $spacing-md; }
+.mt-lg { margin-top: $spacing-lg; }
+.mb-sm { margin-bottom: $spacing-sm; }
+.mb-md { margin-bottom: $spacing-md; }
+.mb-lg { margin-bottom: $spacing-lg; }
+
+.text-muted { color: $gray-600; }
+.text-sm { font-size: $font-size-sm; }
+.text-xs { font-size: $font-size-xs; }
+
+.status-success { color: $success; }
+.status-warning { color: $warning; }
+.status-danger { color: $danger; }
+.status-info { color: $info; }
+
+// Mat overrides
+.mat-mdc-snack-bar-container {
+  &.snack-success .mdc-snackbar__surface { background-color: $success !important; }
+  &.snack-error .mdc-snackbar__surface { background-color: $danger !important; }
+  &.snack-warning .mdc-snackbar__surface { background-color: $warning !important; }
+  &.snack-info .mdc-snackbar__surface { background-color: $info !important; }
+}
+
+.full-width {
+  width: 100%;
+}
+
+// Scrollbar styling
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: $gray-400;
+  border-radius: $radius-full;
+}
